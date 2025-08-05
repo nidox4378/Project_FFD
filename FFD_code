@@ -1,0 +1,190 @@
+import pandas as pd
+df = pd.read_csv(r'C:\Users\nidak\OneDrive\Desktop\project2\data\raw\Synthetic_Financial_datasets_log.csv')
+print(df.head())
+print(df.shape)
+print(df[['amount','nameOrig','nameDest','isFraud','type']])
+df=df.drop(['newbalanceDest','oldbalanceDest'],axis=1)
+print(df.shape)
+#Data Transformation
+#checking for null values
+print(df.isnull().sum())
+#removing duplicate rows
+df = df.drop_duplicates()
+print(df.shape)
+#standardizing the column names
+df.columns = df.columns.str.lower().str.replace(' ', '_')
+print(df.columns)
+#calculate average amount per transaction type
+avg_amount_per_type = df.groupby('type')['amount'].mean().reset_index()
+print(avg_amount_per_type)
+#calculate transaction frequency per user
+transaction_frequency = df.groupby('nameorig').size().reset_index(name='transaction_count')
+print(transaction_frequency.head())
+from pymongo import MongoClient
+subset=df.head(10)  # Taking a subset of the DataFrame for demonstration
+client = MongoClient("mongodb+srv://Nidakhan:Nidz_khan@cluster0.88vphgw.mongodb.net/")
+db = client['fraud_detection']
+collection = db['transactions']
+#inserting data into MongoDB
+data_to_insert = df.to_dict(orient='records')
+#insert into the collection
+collection.insert_many(data_to_insert)
+# Fraud Detection Analysis
+def fraud_detection_analysis(df):
+    # Rule 1: Flag transactions where the account is emptied
+    df['rule1_account_emptied'] = (df['newbalanceOrig'] == 0).astype(int)
+    
+    # Rule 2: Transactions where amount doesn't match balance change
+    df['balance_change'] = df['oldbalanceOrg'] - df['newbalanceOrig']
+    df['rule2_amount_mismatch'] = (abs(df['amount'] - df['balance_change']) > 0.01).astype(int)
+    
+    # Rule 3: Large transfers (over 100,000)
+    df['rule3_large_transfer'] = ((df['type'] == 'TRANSFER') & (df['amount'] > 100000)).astype(int)
+    
+    # Rule 4: Cash-out transactions where destination doesn't get the money
+    df['rule4_suspicious_cashout'] = ((df['type'] == 'CASH_OUT') & 
+                                     (df['newbalanceDest'] <= df['oldbalanceDest'])).astype(int)
+    
+    # Rule 5: Transactions to/from merchant accounts (M-prefix) with fraud patterns
+    df['rule5_suspicious_merchant'] = ((df['nameDest'].str.startswith('M')) & 
+                                      (df['amount'] > df['amount'].median())).astype(int)
+    
+    # Combine rules (weighted sum could be used here)
+    df['fraud_score'] = (df['rule1_account_emptied'] + 
+                        df['rule2_amount_mismatch'] + 
+                        df['rule3_large_transfer'] + 
+                        df['rule4_suspicious_cashout'] + 
+                        df['rule5_suspicious_merchant'])
+    
+    # Mark as detected fraud if score meets threshold
+    df['detected_fraud'] = (df['fraud_score'] >= 2).astype(int)
+    
+    # Compare with actual fraud labels
+    print("Fraud Detection Results:")
+    print("========================")
+    print(f"Total transactions: {len(df)}")
+    print(f"Actual fraud cases: {df['isFraud'].sum()}")
+    print(f"Detected fraud cases: {df['detected_fraud'].sum()}")
+    print("\nDetection Breakdown:")
+    print(pd.crosstab(df['isFraud'], df['detected_fraud'], 
+                     rownames=['Actual Fraud'], 
+                     colnames=['Detected Fraud']))
+    
+    # Detailed view of flagged transactions
+    print("\nFlagged Transactions Analysis:")
+    flagged = df[df['detected_fraud'] == 1]
+    print(flagged[['type', 'amount', 'nameOrig', 'nameDest', 'fraud_score', 'isFraud']])
+    
+    return df
+
+# Run the analysis
+df = fraud_detection_analysis(df)
+import matplotlib.pyplot as plt
+import seaborn as sns
+# Set up visualizations
+sns.set(style='whitegrid')
+
+def create_visualizations(df):
+    # Set style for plots (using available style)
+    plt.style.use('ggplot')  # Changed from 'seaborn' to 'ggplot' which is more widely available
+    plt.figure(figsize=(15, 12))
+    
+    # Plot 1: Fraud by transaction type
+    plt.subplot(2, 2, 1)
+    fraud_by_type = df.groupby('type')['isfraud'].mean().sort_values()
+    fraud_by_type.plot(kind='bar', color='skyblue')
+    plt.title('Fraud Rate by Transaction Type', pad=20)
+    plt.ylabel('Fraud Rate')
+    plt.xticks(rotation=45)
+    
+    # Plot 2: Amount distribution by fraud status
+    plt.subplot(2, 2, 2)
+    sns.boxplot(x='isfraud', y='amount', data=df[df['amount'] < 100000])
+    plt.title('Transaction Amount by Fraud Status', pad=20)
+    plt.xlabel('Is Fraud')
+    plt.ylabel('Amount (log scale)')
+    plt.yscale('log')
+    
+    # Plot 3: Detected vs actual fraud
+    plt.subplot(2, 2, 3)
+    detection_results = pd.crosstab(df['isfraud'], df['detected_fraud'], 
+                                  normalize='index')
+    detection_results.plot(kind='bar', stacked=True, 
+                         color=['lightgreen', 'salmon'])
+    plt.title('Fraud Detection Performance', pad=20)
+    plt.ylabel('Proportion')
+    plt.xlabel('Actual Fraud')
+    plt.legend(['Not Detected', 'Detected'], loc='upper right')
+    plt.xticks(rotation=0)
+    
+    # Plot 4: Fraud score distribution
+    plt.subplot(2, 2, 4)
+    sns.countplot(x='fraud_score', hue='isfraud', data=df,
+                 palette={0: 'lightblue', 1: 'coral'})
+    plt.title('Fraud Score Distribution', pad=20)
+    plt.xlabel('Fraud Score')
+    plt.ylabel('Count')
+    plt.legend(['Genuine', 'Fraud'], title='Transaction Type')
+    
+    plt.tight_layout(pad=3.0)
+    plt.savefig('fraud_detection_dashboard.png')
+    plt.show()
+
+def generate_alerts(df):
+    # Get newly detected fraud cases (detected but not previously flagged)
+    new_frauds = df[(df['detected_fraud'] == 1) & (df['isflaggedfraud'] == 0)]
+    
+    if not new_frauds.empty:
+        print("\n=== HIGH RISK TRANSACTION ALERTS ===")
+        print(f"Total alerts generated: {len(new_frauds)}\n")
+        
+        for _, row in new_frauds.iterrows():
+            # Get which rules were triggered
+            triggered_rules = []
+            for i in range(1, 6):
+                if row.get(f'rule{i}_account_emptied', 0) == 1:
+                    triggered_rules.append(f'rule{i}')
+            
+            alert_msg = (
+                f"🚨 ALERT: Potential fraud detected!\n"
+                f"• Transaction ID: {row['nameorig']}\n"
+                f"• Type: {row['type']}\n"
+                f"• Amount: ${row['amount']:,.2f}\n"
+                f"• Origin: {row['nameorig']} (Balance change: {row.get('balance_change', 0):.2f})\n"
+                f"• Destination: {row['namedest']}\n"
+                f"• Fraud Score: {row['fraud_score']}/5\n"
+                f"• Rules triggered: {', '.join(triggered_rules) if triggered_rules else 'None'}"
+            )
+            print(alert_msg)
+            print("-" * 60)
+    else:
+        print("\nNo new high-risk transactions detected.")
+
+# First check available styles if needed
+# print(plt.style.available)
+
+# Run the visualizations and alerts
+create_visualizations(df)
+generate_alerts(df)
+
+import pandas as pd
+from fraud_detection import fraud_detection_analysis, create_visualizations, generate_alerts    
+
+#pipeline 
+import schedule
+import time
+
+def etl_pipeline():
+    # Place your ETL and analysis code here
+    df = pd.read_csv(r'C:\Users\nidak\OneDrive\Desktop\project2\data\raw\Synthetic_Financial_datasets_log.csv')
+    df = fraud_detection_analysis(df)
+    create_visualizations(df)
+    generate_alerts(df)
+
+# Schedule the ETL pipeline to run every hour
+schedule.every(1).hours.do(etl_pipeline)
+
+print("ETL pipeline scheduled. Monitoring started...")
+while True:
+    schedule.run_pending()
+    time.sleep(60)
